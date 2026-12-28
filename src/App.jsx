@@ -84,6 +84,7 @@ const CATEGORIES = [
 
 const CURRENCIES = [
   { code: 'USD', symbol: '$', label: 'Dólar estadounidense (USD)' },
+  { code: 'CAD', symbol: '$', label: 'Dólar canadiense (CAD)' },
   { code: 'MXN', symbol: '$', label: 'Peso mexicano (MXN)' },
   { code: 'EUR', symbol: '€', label: 'Euro (EUR)' },
   { code: 'COP', symbol: '$', label: 'Peso colombiano (COP)' }
