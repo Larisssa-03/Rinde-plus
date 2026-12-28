@@ -2334,7 +2334,7 @@ function SettingsModal({ user, data, onClose, onSave, onLogout, onResetDemo, sho
                   ...data,
                   transactions: [],
                   goals: [],
-                  fixedPayments: data.fixedPayments.map((f) => ({ ...f, paidMonths: [] }))
+                  fixedPayments: []
                 });
                 showToast('Saldos reiniciados a $0.00');
               }}
