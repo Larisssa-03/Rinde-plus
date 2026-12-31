@@ -1500,6 +1500,8 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
   );
   const [editingId, setEditingId] = useState(null);
   const [editingName, setEditingName] = useState('');
+  const [editingDesc, setEditingDesc] = useState('');
+  const [editingAccId, setEditingAccId] = useState('');
 
   const isAccounts = mode === 'cuentas';
 
@@ -1515,12 +1517,23 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
     } else {
       onSave({
         ...data,
-        pockets: data.pockets.map((p) => (p.id === editingId ? { ...p, name: trimmed } : p))
+        pockets: data.pockets.map((p) =>
+          p.id === editingId
+            ? {
+                ...p,
+                name: trimmed,
+                description: editingDesc.trim(),
+                defaultAccountId: editingAccId || p.defaultAccountId
+              }
+            : p
+        )
       });
-      showToast('Nombre de bolsillo actualizado');
+      showToast('Bolsillo actualizado');
     }
     setEditingId(null);
     setEditingName('');
+    setEditingDesc('');
+    setEditingAccId('');
   };
 
   return (
@@ -1534,7 +1547,7 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
             <p className="text-xs text-slate-500">
               {isAccounts
                 ? 'Gestiona y renombra las cuentas reales donde está tu dinero.'
-                : 'Gestiona tus bolsillos y elige cuáles entran en el presupuesto del día.'}
+                : 'Gestiona tus bolsillos, su descripción y cuáles entran en el presupuesto del día.'}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"><X className="w-5 h-5" /></button>
@@ -1603,18 +1616,37 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
               {data.pockets.map((p) => {
                 const active = p.includeInDailyBudget === true;
                 return (
-                  <div key={p.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-sm gap-2">
+                  <div key={p.id} className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-sm gap-2">
                     {editingId === p.id ? (
-                      <div className="flex items-center gap-2 flex-1">
+                      <div className="space-y-2 flex-1">
                         <input
                           value={editingName}
                           onChange={(e) => setEditingName(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && saveEditName()}
-                          className="flex-1 py-1 px-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                          placeholder="Nombre del bolsillo"
+                          className="w-full py-1.5 px-2.5 rounded-lg border border-slate-300 text-sm bg-white"
                           autoFocus
                         />
-                        <button type="button" onClick={saveEditName} className="text-xs font-bold bg-[#1d4ed8] text-white px-2.5 py-1 rounded-lg">OK</button>
-                        <button type="button" onClick={() => setEditingId(null)} className="text-xs text-slate-500 px-1.5 py-1">Cancelar</button>
+                        <input
+                          value={editingDesc}
+                          onChange={(e) => setEditingDesc(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && saveEditName()}
+                          placeholder="Descripción (¿Para qué es?)"
+                          className="w-full py-1.5 px-2.5 rounded-lg border border-slate-300 text-xs bg-white"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <select
+                            value={editingAccId}
+                            onChange={(e) => setEditingAccId(e.target.value)}
+                            className="py-1 px-2 rounded-lg border border-slate-300 text-xs bg-white"
+                          >
+                            {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                          </select>
+                          <div className="flex items-center gap-1.5">
+                            <button type="button" onClick={saveEditName} className="text-xs font-bold bg-[#1d4ed8] text-white px-3 py-1 rounded-lg">Guardar</button>
+                            <button type="button" onClick={() => setEditingId(null)} className="text-xs text-slate-500 px-2 py-1">Cancelar</button>
+                          </div>
+                        </div>
                       </div>
                     ) : (
                       <>
@@ -1643,9 +1675,14 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
                           </button>
                           <button
                             type="button"
-                            onClick={() => { setEditingId(p.id); setEditingName(p.name); }}
+                            onClick={() => {
+                              setEditingId(p.id);
+                              setEditingName(p.name);
+                              setEditingDesc(p.description || '');
+                              setEditingAccId(p.defaultAccountId || data.accounts[0]?.id || '');
+                            }}
                             className="text-slate-400 hover:text-[#1d4ed8]"
-                            title="Renombrar bolsillo"
+                            title="Editar bolsillo"
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
