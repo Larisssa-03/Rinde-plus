@@ -25,6 +25,7 @@ import {
   ArrowDownLeft,
   Search,
   Trash2,
+  Pencil,
   X,
   Calendar,
   LogOut,
@@ -143,26 +144,6 @@ const DEFAULT_USER_DATA = {
   ]
 };
 
-const loadLocalData = () => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_USER_DATA,
-        ...parsed,
-        dailyBudgetConfig: {
-          ...DEFAULT_USER_DATA.dailyBudgetConfig,
-          ...(parsed.dailyBudgetConfig || {})
-        }
-      };
-    }
-  } catch (e) {
-    console.warn('Error leyendo localStorage:', e);
-  }
-  return DEFAULT_USER_DATA;
-};
-
 const getTodayStr = () => {
   const now = new Date();
   const y = now.getFullYear();
@@ -190,7 +171,7 @@ const formatMoney = (amount, currency = 'USD') => {
   return val < 0 ? `-${sym}${abs}` : `${sym}${abs}`;
 };
 
-// ==================== SUBtle GRID STYLE ====================
+// ==================== SUBTLE GRID STYLE ====================
 const gridBgStyle = {
   backgroundColor: '#ffffff',
   backgroundImage:
@@ -203,6 +184,7 @@ export default function App() {
   // Auth & navigation state
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [dataLoading, setDataLoading] = useState(true);
   const [publicView, setPublicView] = useState('landing'); // 'landing' | 'login' | 'signup'
 
   // User workspace data synced with Firestore
@@ -222,6 +204,7 @@ export default function App() {
   // Modals
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [txMode, setTxMode] = useState('gasto');
+  const [editingTx, setEditingTx] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [manageModalType, setManageModalType] = useState(null); // null | 'bolsillos' | 'cuentas'
   const [fixedModalOpen, setFixedModalOpen] = useState(false);
@@ -240,6 +223,7 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthLoading(false);
+      if (!currentUser) setDataLoading(false);
     });
     return () => unsubscribe();
   }, []);
@@ -247,6 +231,7 @@ export default function App() {
   // Listen to user data in Firestore when authenticated
   useEffect(() => {
     if (!user) return;
+    setDataLoading(true);
     const docRef = doc(db, 'artifacts', APP_ID, 'users', user.uid, 'data', 'main');
     const unsubscribe = onSnapshot(
       docRef,
@@ -262,15 +247,16 @@ export default function App() {
             }
           });
         } else {
-          // Initialize new user workspace with clean defaults
           const starter = { ...DEFAULT_USER_DATA, transactions: [], goals: [] };
           setData(starter);
           setDoc(docRef, starter).catch((err) => console.error('Error initializing user doc:', err));
         }
+        setDataLoading(false);
       },
       (err) => {
         console.error('Error leyendo Firestore:', err);
         showToast('Error al sincronizar tus datos', true);
+        setDataLoading(false);
       }
     );
     return () => unsubscribe();
@@ -346,13 +332,11 @@ export default function App() {
     const totalGoals = data.goals.reduce((s, g) => s + Number(g.saved || 0), 0);
     const freeTotal = totalAccounts - totalUpcoming - totalGoals;
 
-    // Days left in current month (counting today)
     const now = new Date();
     const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const daysLeft = Math.max(1, lastDay - now.getDate() + 1);
     const todayStr = getTodayStr();
 
-    // Daily budget strictly scoped to pockets with includeInDailyBudget === true
     const includedPockets = data.pockets.filter((p) => p.includeInDailyBudget === true);
     const includedPocketIds = new Set(includedPockets.map((p) => p.id));
 
@@ -394,10 +378,19 @@ export default function App() {
 
   // ==================== HANDLERS: APP ACTIONS ====================
   const handleSaveTx = (tx) => {
-    const next = { ...data, transactions: [{ ...tx, id: 'tx_' + Date.now() }, ...data.transactions] };
-    persistData(next);
+    const nextTransactions = tx.id
+      ? data.transactions.map((item) => (item.id === tx.id ? { ...item, ...tx } : item))
+      : [{ ...tx, id: 'tx_' + Date.now() }, ...data.transactions];
+    persistData({ ...data, transactions: nextTransactions });
     setTxModalOpen(false);
-    showToast('Movimiento guardado');
+    setEditingTx(null);
+    showToast(tx.id ? 'Movimiento actualizado' : 'Movimiento guardado');
+  };
+
+  const handleEditTx = (tx) => {
+    setEditingTx(tx);
+    setTxMode(tx.type || 'gasto');
+    setTxModalOpen(true);
   };
 
   const handleDeleteTx = (id) => {
@@ -520,7 +513,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <button
-              onClick={() => { setTxMode('gasto'); setTxModalOpen(true); }}
+              onClick={() => { setEditingTx(null); setTxMode('gasto'); setTxModalOpen(true); }}
               className="bg-[#e6f636] hover:brightness-95 active:scale-95 text-slate-900 font-bold text-sm px-4 py-2 rounded-xl shadow-sm flex items-center gap-1.5 transition-all"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -559,80 +552,94 @@ export default function App() {
 
       {/* MAIN CONTENT */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-16">
-        {activeTab === 'hoy' && (
-          <TabHoy
-            data={data}
-            calc={calc}
-            selectedMonth={selectedMonth}
-            selectedCalendarDay={selectedCalendarDay}
-            setSelectedCalendarDay={(day) => {
-              setSelectedCalendarDay(day);
-              if (day) {
-                setSearchQuery(day);
-                setActiveTab('movimientos');
-              }
-            }}
-            getAccountName={getAccountName}
-            getPocketName={getPocketName}
-            onFilterPocket={handleFilterPocket}
-            onOpenManage={setManageModalType}
-            onOpenDailyConfig={() => setDailyConfigOpen(true)}
-            onPayFixed={handlePayFixed}
-            onDeleteTx={handleDeleteTx}
-            onGoTab={setActiveTab}
-          />
-        )}
+        {dataLoading ? (
+          <div className="space-y-4 animate-pulse">
+            <div className="h-56 rounded-3xl bg-white border border-slate-200/80" />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="h-24 rounded-3xl bg-white border border-slate-200/80" />
+              <div className="h-24 rounded-3xl bg-white border border-slate-200/80" />
+              <div className="h-24 rounded-3xl bg-white border border-slate-200/80" />
+            </div>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'hoy' && (
+              <TabHoy
+                data={data}
+                calc={calc}
+                selectedMonth={selectedMonth}
+                setSelectedCalendarDay={(day) => {
+                  setSelectedCalendarDay(day);
+                  if (day) {
+                    setSearchQuery(day);
+                    setActiveTab('movimientos');
+                  }
+                }}
+                getAccountName={getAccountName}
+                getPocketName={getPocketName}
+                onFilterPocket={handleFilterPocket}
+                onOpenManage={setManageModalType}
+                onOpenDailyConfig={() => setDailyConfigOpen(true)}
+                onPayFixed={handlePayFixed}
+                onEditTx={handleEditTx}
+                onDeleteTx={handleDeleteTx}
+                onGoTab={setActiveTab}
+              />
+            )}
 
-        {activeTab === 'movimientos' && (
-          <TabMovimientos
-            data={data}
-            selectedMonth={selectedMonth}
-            onChangeMonth={handleChangeMonth}
-            searchQuery={searchQuery}
-            setSearchQuery={setSearchQuery}
-            typeFilter={typeFilter}
-            setTypeFilter={setTypeFilter}
-            accountFilter={accountFilter}
-            setAccountFilter={setAccountFilter}
-            pocketFilter={pocketFilter}
-            setPocketFilter={setPocketFilter}
-            getAccountName={getAccountName}
-            getPocketName={getPocketName}
-            onDeleteTx={handleDeleteTx}
-          />
-        )}
+            {activeTab === 'movimientos' && (
+              <TabMovimientos
+                data={data}
+                selectedMonth={selectedMonth}
+                onChangeMonth={handleChangeMonth}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                typeFilter={typeFilter}
+                setTypeFilter={setTypeFilter}
+                accountFilter={accountFilter}
+                setAccountFilter={setAccountFilter}
+                pocketFilter={pocketFilter}
+                setPocketFilter={setPocketFilter}
+                getAccountName={getAccountName}
+                getPocketName={getPocketName}
+                onEditTx={handleEditTx}
+                onDeleteTx={handleDeleteTx}
+              />
+            )}
 
-        {activeTab === 'plan' && (
-          <TabPlan
-            data={data}
-            selectedMonth={selectedMonth}
-            getPocketName={getPocketName}
-            onOpenFixedModal={() => setFixedModalOpen(true)}
-            onPayFixed={handlePayFixed}
-            onDeleteFixed={(id) => {
-              persistData({ ...data, fixedPayments: data.fixedPayments.filter((f) => f.id !== id) });
-              showToast('Pago fijo eliminado');
-            }}
-            onUpdateLimit={(catId, amount) => {
-              const nextLimits = { ...(data.categoryLimits || {}) };
-              if (!amount || amount <= 0) delete nextLimits[catId];
-              else nextLimits[catId] = amount;
-              persistData({ ...data, categoryLimits: nextLimits });
-              showToast(`Límite de ${catId} actualizado`);
-            }}
-          />
-        )}
+            {activeTab === 'plan' && (
+              <TabPlan
+                data={data}
+                selectedMonth={selectedMonth}
+                getPocketName={getPocketName}
+                onOpenFixedModal={() => setFixedModalOpen(true)}
+                onPayFixed={handlePayFixed}
+                onDeleteFixed={(id) => {
+                  persistData({ ...data, fixedPayments: data.fixedPayments.filter((f) => f.id !== id) });
+                  showToast('Pago fijo eliminado');
+                }}
+                onUpdateLimit={(catId, amount) => {
+                  const nextLimits = { ...(data.categoryLimits || {}) };
+                  if (!amount || amount <= 0) delete nextLimits[catId];
+                  else nextLimits[catId] = amount;
+                  persistData({ ...data, categoryLimits: nextLimits });
+                  showToast(`Límite de ${catId} actualizado`);
+                }}
+              />
+            )}
 
-        {activeTab === 'metas' && (
-          <TabMetas
-            data={data}
-            onOpenGoalModal={() => setGoalModalOpen(true)}
-            onOpenFundModal={(goal) => setFundGoalModal(goal)}
-            onDeleteGoal={(id) => {
-              persistData({ ...data, goals: data.goals.filter((g) => g.id !== id) });
-              showToast('Meta eliminada');
-            }}
-          />
+            {activeTab === 'metas' && (
+              <TabMetas
+                data={data}
+                onOpenGoalModal={() => setGoalModalOpen(true)}
+                onOpenFundModal={(goal) => setFundGoalModal(goal)}
+                onDeleteGoal={(id) => {
+                  persistData({ ...data, goals: data.goals.filter((g) => g.id !== id) });
+                  showToast('Meta eliminada');
+                }}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -641,7 +648,8 @@ export default function App() {
         <TxModal
           data={data}
           initialMode={txMode}
-          onClose={() => setTxModalOpen(false)}
+          txToEdit={editingTx}
+          onClose={() => { setTxModalOpen(false); setEditingTx(null); }}
           onSave={handleSaveTx}
         />
       )}
@@ -668,6 +676,7 @@ export default function App() {
           showToast={showToast}
         />
       )}
+
       {manageModalType && (
         <ManageAccountsPocketsModal
           data={data}
@@ -779,7 +788,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
 
   return (
     <div className="min-h-screen bg-[#f4f6fa] text-slate-900 font-sans">
-      {/* Header */}
       <header className="max-w-6xl mx-auto px-5 h-20 flex items-center justify-between">
         <span className="bg-[#e6f636] text-slate-900 font-extrabold text-xl px-3 py-1 rounded-xl tracking-tight">
           Rinde
@@ -792,7 +800,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
         </button>
       </header>
 
-      {/* Hero Section */}
       <section className="max-w-6xl mx-auto px-5 pt-10 pb-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
         <div className="lg:col-span-6 space-y-6">
           <h1 className="text-4xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight leading-[1.08] text-slate-900">
@@ -818,7 +825,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
           </div>
         </div>
 
-        {/* Interactive Calculator */}
         <div className="lg:col-span-6">
           <div style={gridBgStyle} className="rounded-3xl border border-slate-200/90 p-6 sm:p-8 shadow-sm space-y-5">
             <p className="text-sm font-bold text-slate-800">Pruébalo con tus números</p>
@@ -883,7 +889,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
         </div>
       </section>
 
-      {/* Heatmap Section */}
       <section className="bg-white border-y border-slate-200/70 py-20">
         <div className="max-w-6xl mx-auto px-5 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-5 space-y-3">
@@ -930,7 +935,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
         </div>
       </section>
 
-      {/* Fixed Payments Section */}
       <section className="py-20 max-w-6xl mx-auto px-5 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-6 space-y-4">
           <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
@@ -969,7 +973,6 @@ function LandingPage({ onGoSignup, onGoLogin }) {
         </div>
       </section>
 
-      {/* Footer */}
       <footer className="border-t border-slate-200/80 bg-white/60 py-8">
         <div className="max-w-6xl mx-auto px-5 flex flex-col sm:flex-row items-center justify-between gap-3">
           <span className="bg-[#e6f636] text-slate-900 font-extrabold text-base px-2.5 py-0.5 rounded-lg">
@@ -1165,12 +1168,12 @@ function TabHoy({
   onOpenManage,
   onOpenDailyConfig,
   onPayFixed,
+  onEditTx,
   onDeleteTx,
   onGoTab
 }) {
-  const [showBudgetConfig, setShowBudgetConfig] = useState(false);
   const [y, m] = selectedMonth.split('-').map(Number);
-  const firstDayOfWeek = (new Date(y, m - 1, 1).getDay() + 6) % 7; // Mon=0..Sun=6
+  const firstDayOfWeek = (new Date(y, m - 1, 1).getDay() + 6) % 7;
   const daysInMonth = new Date(y, m, 0).getDate();
 
   const dailySpend = {};
@@ -1184,18 +1187,9 @@ function TabHoy({
   const todayStr = getTodayStr();
 
   const recentTx = [...data.transactions].sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 5);
-  const isDailyEnabled = data.dailyBudgetEnabled !== false;
-
-  const togglePocketInDaily = (pocketId) => {
-    const nextPockets = data.pockets.map((p) =>
-      p.id === pocketId ? { ...p, includeInDailyBudget: !p.includeInDailyBudget } : p
-    );
-    onUpdateData({ ...data, pockets: nextPockets });
-  };
 
   return (
     <div className="space-y-6">
-      {/* Hero + Calendar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div style={gridBgStyle} className="lg:col-span-7 rounded-3xl border border-slate-200/90 p-5 sm:p-7 flex flex-col justify-between shadow-sm">
           <div>
@@ -1209,7 +1203,7 @@ function TabHoy({
                   className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 flex items-center gap-1 transition-colors"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#1d4ed8]" />
-                  <span>{calc.dailyConfig.enabled ? 'Configurar cupo' : 'Activar cupo diario'}</span>
+                  <span>{calc.dailyConfig.enabled ? 'Configurar presupuesto del día' : 'Activar presupuesto del día'}</span>
                 </button>
                 <span
                   className={`text-xs font-semibold px-2.5 py-1 rounded-full border flex items-center gap-1 ${
@@ -1236,7 +1230,7 @@ function TabHoy({
                   <p className="text-sm text-slate-500">
                     {calc.dailyConfig.mode === 'manual' ? (
                       <>
-                        Tope manual de <strong className="text-slate-900">{formatMoney(calc.dailyConfig.manualAmount, data.currency)}/día</strong>. Hoy llevas gastado <strong className="text-slate-900">{formatMoney(calc.spentTodayInIncluded, data.currency)}</strong> en bolsillos del cupo.
+                        Tope manual de <strong className="text-slate-900">{formatMoney(calc.dailyConfig.manualAmount, data.currency)}/día</strong>. Hoy llevas gastado <strong className="text-slate-900">{formatMoney(calc.spentTodayInIncluded, data.currency)}</strong> en bolsillos del presupuesto del día.
                       </>
                     ) : (
                       <>
@@ -1264,7 +1258,7 @@ function TabHoy({
                   </h1>
                 </div>
                 <p className="text-sm text-slate-500">
-                  Cupo diario oculto. Puedes reactivarlo cuando quieras desde <strong className="text-slate-800">Activar cupo diario</strong>.
+                  Presupuesto del día oculto. Puedes reactivarlo cuando quieras desde <strong className="text-slate-800">Activar presupuesto del día</strong>.
                 </p>
               </>
             )}
@@ -1368,7 +1362,7 @@ function TabHoy({
                     <div className="flex items-center gap-1.5">
                       <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${st.bg} ${st.text}`}>{p.name}</span>
                       {p.includeInDailyBudget && (
-                        <span title="Incluido en el cupo diario" className="w-2 h-2 rounded-full bg-[#1d4ed8]" />
+                        <span title="Incluido en el presupuesto del día" className="w-2 h-2 rounded-full bg-[#1d4ed8]" />
                       )}
                     </div>
                     <span className="text-xs font-bold text-slate-400">{pct}%</span>
@@ -1447,7 +1441,15 @@ function TabHoy({
           ) : (
             <div className="divide-y divide-slate-100">
               {recentTx.map((tx) => (
-                <TxRow key={tx.id} tx={tx} currency={data.currency} getAccountName={getAccountName} getPocketName={getPocketName} onDelete={onDeleteTx} />
+                <TxRow
+                  key={tx.id}
+                  tx={tx}
+                  currency={data.currency}
+                  getAccountName={getAccountName}
+                  getPocketName={getPocketName}
+                  onEdit={onEditTx}
+                  onDelete={onDeleteTx}
+                />
               ))}
             </div>
           )}
@@ -1493,9 +1495,33 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
   const [newAccType, setNewAccType] = useState('Banco');
   const [newPckName, setNewPckName] = useState('');
   const [newPckDesc, setNewPckDesc] = useState('');
-  const [newPckAcc, setNewPckAcc] = useState(data.accounts[0]?.id || '');
+  const [newPckAcc, setNewPckAcc] = useState(
+    data.accounts.find((a) => a.id === 'acc_principal')?.id || data.accounts[0]?.id || ''
+  );
+  const [editingId, setEditingId] = useState(null);
+  const [editingName, setEditingName] = useState('');
 
   const isAccounts = mode === 'cuentas';
+
+  const saveEditName = () => {
+    const trimmed = editingName.trim();
+    if (!trimmed || !editingId) return;
+    if (isAccounts) {
+      onSave({
+        ...data,
+        accounts: data.accounts.map((a) => (a.id === editingId ? { ...a, name: trimmed } : a))
+      });
+      showToast('Nombre de cuenta actualizado');
+    } else {
+      onSave({
+        ...data,
+        pockets: data.pockets.map((p) => (p.id === editingId ? { ...p, name: trimmed } : p))
+      });
+      showToast('Nombre de bolsillo actualizado');
+    }
+    setEditingId(null);
+    setEditingName('');
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
@@ -1507,8 +1533,8 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
             </h3>
             <p className="text-xs text-slate-500">
               {isAccounts
-                ? 'Gestiona las cuentas reales donde está tu dinero.'
-                : 'Gestiona tus bolsillos y elige cuáles entran en el cupo diario.'}
+                ? 'Gestiona y renombra las cuentas reales donde está tu dinero.'
+                : 'Gestiona tus bolsillos y elige cuáles entran en el presupuesto del día.'}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"><X className="w-5 h-5" /></button>
@@ -1518,12 +1544,38 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
           {isAccounts ? (
             <div className="space-y-2">
               {data.accounts.map((a) => (
-                <div key={a.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-sm">
-                  <span><strong>{a.name}</strong> <span className="text-xs text-slate-400">({a.type})</span></span>
-                  {data.accounts.length > 1 && (
-                    <button onClick={() => onSave({ ...data, accounts: data.accounts.filter((x) => x.id !== a.id) })} className="text-slate-300 hover:text-red-500">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                <div key={a.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-sm gap-2">
+                  {editingId === a.id ? (
+                    <div className="flex items-center gap-2 flex-1">
+                      <input
+                        value={editingName}
+                        onChange={(e) => setEditingName(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && saveEditName()}
+                        className="flex-1 py-1 px-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                        autoFocus
+                      />
+                      <button type="button" onClick={saveEditName} className="text-xs font-bold bg-[#1d4ed8] text-white px-2.5 py-1 rounded-lg">OK</button>
+                      <button type="button" onClick={() => setEditingId(null)} className="text-xs text-slate-500 px-1.5 py-1">Cancelar</button>
+                    </div>
+                  ) : (
+                    <>
+                      <span><strong>{a.name}</strong> <span className="text-xs text-slate-400">({a.type})</span></span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setEditingId(a.id); setEditingName(a.name); }}
+                          className="text-slate-400 hover:text-[#1d4ed8]"
+                          title="Renombrar cuenta"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        {data.accounts.length > 1 && (
+                          <button onClick={() => onSave({ ...data, accounts: data.accounts.filter((x) => x.id !== a.id) })} className="text-slate-300 hover:text-red-500">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
               ))}
@@ -1552,35 +1604,59 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
                 const active = p.includeInDailyBudget === true;
                 return (
                   <div key={p.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-sm gap-2">
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-900 leading-tight truncate">{p.name}</p>
-                      <p className="text-[11px] text-slate-500 truncate">{p.description}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSave({
-                            ...data,
-                            pockets: data.pockets.map((x) =>
-                              x.id === p.id ? { ...x, includeInDailyBudget: !active } : x
-                            )
-                          })
-                        }
-                        className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-colors ${
-                          active
-                            ? 'bg-blue-50 text-[#1d4ed8] border-blue-200'
-                            : 'bg-white text-slate-400 border-slate-200'
-                        }`}
-                      >
-                        {active ? 'En cupo' : 'Fuera'}
-                      </button>
-                      {data.pockets.length > 1 && (
-                        <button onClick={() => onSave({ ...data, pockets: data.pockets.filter((x) => x.id !== p.id) })} className="text-slate-300 hover:text-red-500">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
+                    {editingId === p.id ? (
+                      <div className="flex items-center gap-2 flex-1">
+                        <input
+                          value={editingName}
+                          onChange={(e) => setEditingName(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && saveEditName()}
+                          className="flex-1 py-1 px-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                          autoFocus
+                        />
+                        <button type="button" onClick={saveEditName} className="text-xs font-bold bg-[#1d4ed8] text-white px-2.5 py-1 rounded-lg">OK</button>
+                        <button type="button" onClick={() => setEditingId(null)} className="text-xs text-slate-500 px-1.5 py-1">Cancelar</button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 leading-tight truncate">{p.name}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{p.description}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSave({
+                                ...data,
+                                pockets: data.pockets.map((x) =>
+                                  x.id === p.id ? { ...x, includeInDailyBudget: !active } : x
+                                )
+                              })
+                            }
+                            className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-colors ${
+                              active
+                                ? 'bg-blue-50 text-[#1d4ed8] border-blue-200'
+                                : 'bg-white text-slate-400 border-slate-200'
+                            }`}
+                          >
+                            {active ? 'En presupuesto' : 'Fuera'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setEditingId(p.id); setEditingName(p.name); }}
+                            className="text-slate-400 hover:text-[#1d4ed8]"
+                            title="Renombrar bolsillo"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          {data.pockets.length > 1 && (
+                            <button onClick={() => onSave({ ...data, pockets: data.pockets.filter((x) => x.id !== p.id) })} className="text-slate-300 hover:text-red-500">
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -1612,7 +1688,7 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
                       });
                       setNewPckName('');
                       setNewPckDesc('');
-                      showToast('Bolsillo añadido (apagado en cupo diario)');
+                      showToast('Bolsillo añadido (fuera del presupuesto del día)');
                     }}
                     className="px-3 py-2 rounded-xl bg-[#1d4ed8] text-white text-xs font-bold"
                   >
@@ -1629,7 +1705,7 @@ function ManageAccountsPocketsModal({ data, mode, onClose, onSave, showToast }) 
 }
 
 // ==================== SHARED: TX ROW ====================
-function TxRow({ tx, currency, getAccountName, getPocketName, onDelete }) {
+function TxRow({ tx, currency, getAccountName, getPocketName, onEdit, onDelete }) {
   const isIncome = tx.type === 'ingreso';
   const isTransfer = tx.type === 'transferencia';
   const cat = CATEGORIES.find((c) => c.id === tx.category);
@@ -1653,6 +1729,14 @@ function TxRow({ tx, currency, getAccountName, getPocketName, onDelete }) {
         <p className={`text-sm font-bold ${isIncome ? 'text-emerald-600' : isTransfer ? 'text-[#1d4ed8]' : 'text-slate-900'}`}>
           {isIncome ? '+' : isTransfer ? '' : '-'}{formatMoney(tx.amount, currency)}
         </p>
+        <button
+          type="button"
+          onClick={() => onEdit(tx)}
+          className="text-slate-300 hover:text-[#1d4ed8] transition-colors"
+          title="Editar"
+        >
+          <Pencil className="w-3.5 h-3.5" />
+        </button>
         <button onClick={() => onDelete(tx.id)} className="text-slate-300 hover:text-red-500 transition-colors" title="Eliminar">
           <Trash2 className="w-3.5 h-3.5" />
         </button>
@@ -1676,6 +1760,7 @@ function TabMovimientos({
   setPocketFilter,
   getAccountName,
   getPocketName,
+  onEditTx,
   onDeleteTx
 }) {
   const filtered = data.transactions
@@ -1792,7 +1877,15 @@ function TabMovimientos({
             <p className="text-sm text-slate-400 py-8 text-center">No hay movimientos que coincidan con tus filtros.</p>
           ) : (
             filtered.map((tx) => (
-              <TxRow key={tx.id} tx={tx} currency={data.currency} getAccountName={getAccountName} getPocketName={getPocketName} onDelete={onDeleteTx} />
+              <TxRow
+                key={tx.id}
+                tx={tx}
+                currency={data.currency}
+                getAccountName={getAccountName}
+                getPocketName={getPocketName}
+                onEdit={onEditTx}
+                onDelete={onDeleteTx}
+              />
             ))
           )}
         </div>
@@ -1936,7 +2029,7 @@ function TabMetas({ data, onOpenGoalModal, onOpenFundModal, onDeleteGoal }) {
         <div style={gridBgStyle} className="rounded-3xl border border-slate-200/90 p-8 sm:p-10 shadow-sm">
           <h2 className="text-2xl font-extrabold text-slate-900 mb-2">¿Para qué quieres ahorrar?</h2>
           <p className="text-sm text-slate-600 max-w-md mb-6">
-            Una laptop, el viaje de fin de semestre, un colchón para imprevistos. Lo que apartes deja de contar en tu cupo de cada día.
+            Una laptop, el viaje de fin de semestre, un colchón para imprevistos. Lo que apartes deja de contar en tu presupuesto del día.
           </p>
           <button onClick={onOpenGoalModal} className="bg-[#1d4ed8] hover:bg-blue-800 text-white font-semibold text-sm px-5 py-2.5 rounded-xl inline-flex items-center gap-2 shadow-sm">
             <Plus className="w-4 h-4" /> Crear mi primera meta
@@ -1975,28 +2068,36 @@ function TabMetas({ data, onOpenGoalModal, onOpenFundModal, onDeleteGoal }) {
 }
 
 // ==================== MODALS ====================
-function TxModal({ data, initialMode, onClose, onSave }) {
-  const [mode, setMode] = useState(initialMode);
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState('Comida');
-  const [pocketId, setPocketId] = useState(data.pockets[0]?.id || '');
-  const [accountId, setAccountId] = useState(data.pockets[0]?.defaultAccountId || data.accounts[0]?.id || '');
-  const [accountTouched, setAccountTouched] = useState(false);
-  const [fromPocketId, setFromPocketId] = useState(data.pockets[0]?.id || '');
-  const [fromAccountId, setFromAccountId] = useState(data.accounts[0]?.id || '');
-  const [toPocketId, setToPocketId] = useState(data.pockets[1]?.id || data.pockets[0]?.id || '');
-  const [toAccountId, setToAccountId] = useState(data.accounts[1]?.id || data.accounts[0]?.id || '');
-  const [date, setDate] = useState(getTodayStr());
-  const [note, setNote] = useState('');
+function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
+  const principalAccount =
+    data.accounts.find((a) => a.id === 'acc_principal') ||
+    data.accounts.find((a) => a.name.toLowerCase().includes('principal')) ||
+    data.accounts[0];
+  const fallbackAccount =
+    data.accounts.find((a) => a.id !== principalAccount?.id) || principalAccount;
+
+  const [mode, setMode] = useState(txToEdit?.type || initialMode);
+  const [amount, setAmount] = useState(txToEdit ? String(txToEdit.amount) : '');
+  const [category, setCategory] = useState(txToEdit?.category || 'Comida');
+  const [pocketId, setPocketId] = useState(txToEdit?.pocketId || data.pockets[0]?.id || '');
+  const [accountId, setAccountId] = useState(txToEdit?.accountId || principalAccount?.id || '');
+  const [accountTouched, setAccountTouched] = useState(Boolean(txToEdit));
+  const [fromPocketId, setFromPocketId] = useState(txToEdit?.fromPocketId || data.pockets[0]?.id || '');
+  const [fromAccountId, setFromAccountId] = useState(txToEdit?.fromAccountId || principalAccount?.id || '');
+  const [toPocketId, setToPocketId] = useState(txToEdit?.toPocketId || data.pockets[1]?.id || data.pockets[0]?.id || '');
+  const [toAccountId, setToAccountId] = useState(txToEdit?.toAccountId || fallbackAccount?.id || '');
+  const [date, setDate] = useState(txToEdit?.date || getTodayStr());
+  const [note, setNote] = useState(txToEdit?.note || '');
 
   const handleSubmit = (e) => {
     e.preventDefault();
     const amt = parseFloat(amount);
     if (!amt || amt <= 0) return;
+    const base = txToEdit?.id ? { id: txToEdit.id } : {};
     if (mode === 'transferencia') {
-      onSave({ type: 'transferencia', amount: amt, fromPocketId, fromAccountId, toPocketId, toAccountId, date, note: note.trim() || 'Transferencia' });
+      onSave({ ...base, type: 'transferencia', amount: amt, fromPocketId, fromAccountId, toPocketId, toAccountId, date, note: note.trim() || 'Transferencia' });
     } else {
-      onSave({ type: mode, amount: amt, category: mode === 'gasto' ? category : 'Otros', pocketId, accountId, date, note: note.trim() });
+      onSave({ ...base, type: mode, amount: amt, category: mode === 'gasto' ? category : 'Otros', pocketId, accountId, date, note: note.trim() });
     }
   };
 
@@ -2004,7 +2105,7 @@ function TxModal({ data, initialMode, onClose, onSave }) {
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
         <div className="px-6 pt-5 pb-3 flex items-center justify-between border-b border-slate-100">
-          <h3 className="text-lg font-bold text-slate-900">Apuntar movimiento</h3>
+          <h3 className="text-lg font-bold text-slate-900">{txToEdit ? 'Editar movimiento' : 'Apuntar movimiento'}</h3>
           <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"><X className="w-5 h-5" /></button>
         </div>
 
@@ -2077,9 +2178,8 @@ function TxModal({ data, initialMode, onClose, onSave }) {
                   onChange={(e) => {
                     const nextPck = e.target.value;
                     setPocketId(nextPck);
-                    if (!accountTouched) {
-                      const found = data.pockets.find((p) => p.id === nextPck);
-                      if (found?.defaultAccountId) setAccountId(found.defaultAccountId);
+                    if (!accountTouched && principalAccount?.id) {
+                      setAccountId(principalAccount.id);
                     }
                   }}
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 text-sm bg-white"
@@ -2157,7 +2257,7 @@ function TxModal({ data, initialMode, onClose, onSave }) {
           </div>
 
           <button type="submit" className="w-full py-3 rounded-2xl bg-[#1d4ed8] hover:bg-blue-800 text-white font-bold text-sm shadow-sm transition-colors">
-            Guardar
+            {txToEdit ? 'Guardar cambios' : 'Guardar'}
           </button>
         </form>
       </div>
@@ -2173,14 +2273,13 @@ function DailyConfigModal({ data, onClose, onUpdateConfig, onTogglePocket }) {
       <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
         <div className="px-6 pt-5 pb-3 flex items-center justify-between border-b border-slate-100">
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Configurar cupo diario</h3>
+            <h3 className="text-lg font-bold text-slate-900">Configurar presupuesto del día</h3>
             <p className="text-xs text-slate-500">Elige si mostrarlo y qué bolsillos lo afectan.</p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"><X className="w-5 h-5" /></button>
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Enable / Disable Toggle */}
           <label className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 cursor-pointer">
             <div>
               <p className="text-sm font-bold text-slate-900">Mostrar "Hoy puedes gastar"</p>
@@ -2194,7 +2293,6 @@ function DailyConfigModal({ data, onClose, onUpdateConfig, onTogglePocket }) {
             />
           </label>
 
-          {/* Mode Selector */}
           <div className="space-y-2">
             <p className="text-xs font-bold text-slate-600 uppercase tracking-wide">Modo de cálculo</p>
             <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl gap-1">
@@ -2229,10 +2327,9 @@ function DailyConfigModal({ data, onClose, onUpdateConfig, onTogglePocket }) {
             )}
           </div>
 
-          {/* Pockets Selector */}
           <div className="space-y-2">
-            <p className="text-xs font-bold text-slate-600 uppercase tracking-wide">Bolsillos incluidos en el cupo</p>
-            <p className="text-[11px] text-slate-500">Los gastos de bolsillos desmarcados no descontarán de tu cupo de hoy.</p>
+            <p className="text-xs font-bold text-slate-600 uppercase tracking-wide">Bolsillos incluidos en el presupuesto del día</p>
+            <p className="text-[11px] text-slate-500">Los gastos de bolsillos desmarcados no descontarán de tu presupuesto de hoy.</p>
             <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
               {data.pockets.map((p) => (
                 <label key={p.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200/90 hover:bg-slate-50 cursor-pointer">
@@ -2351,11 +2448,13 @@ function SettingsModal({ user, data, onClose, onSave, onLogout, onResetDemo, sho
 }
 
 function FixedPaymentModal({ data, onClose, onSave }) {
+  const principalAccountId =
+    data.accounts.find((a) => a.id === 'acc_principal')?.id || data.accounts[0]?.id || '';
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [dueDay, setDueDay] = useState(30);
   const [pocketId, setPocketId] = useState(data.pockets[0]?.id || '');
-  const [accountId, setAccountId] = useState(data.accounts[0]?.id || '');
+  const [accountId, setAccountId] = useState(principalAccountId);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2405,9 +2504,11 @@ function GoalModal({ onClose, onSave }) {
 }
 
 function FundGoalModal({ goal, data, onClose, onConfirm }) {
+  const principalAccountId =
+    data.accounts.find((a) => a.id === 'acc_principal')?.id || data.accounts[0]?.id || '';
   const [amount, setAmount] = useState('');
   const [pocketId, setPocketId] = useState(data.pockets[0]?.id || '');
-  const [accountId, setAccountId] = useState(data.accounts[0]?.id || '');
+  const [accountId, setAccountId] = useState(principalAccountId);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
