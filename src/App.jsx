@@ -2076,16 +2076,48 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
   const fallbackAccount =
     data.accounts.find((a) => a.id !== principalAccount?.id) || principalAccount;
 
+  const getPocketForAccount = (accountId, preferredId = null) => {
+    if (preferredId) {
+      const pref = data.pockets.find((p) => p.id === preferredId && p.defaultAccountId === accountId);
+      if (pref) return pref.id;
+    }
+
+    const normalize = (str = '') =>
+      str
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    const personalInAccount = data.pockets.find((p) => {
+      if (p.defaultAccountId !== accountId) return false;
+      const n = normalize(p.name);
+      return n.includes('propio') || n.includes('mio');
+    });
+    if (personalInAccount) return personalInAccount.id;
+
+    const match = data.pockets.find((p) => p.defaultAccountId === accountId);
+    return match?.id || data.pockets[0]?.id || '';
+  };
+
+  const initialAccountId = txToEdit?.accountId || principalAccount?.id || '';
+  const initialPocketId = txToEdit?.pocketId || getPocketForAccount(initialAccountId);
+
+  const initialFromAccountId = txToEdit?.fromAccountId || principalAccount?.id || '';
+  const initialFromPocketId = txToEdit?.fromPocketId || getPocketForAccount(initialFromAccountId);
+
+  const initialToAccountId = txToEdit?.toAccountId || fallbackAccount?.id || '';
+  const initialToPocketId =
+    txToEdit?.toPocketId || getPocketForAccount(initialToAccountId, initialFromPocketId);
+
   const [mode, setMode] = useState(txToEdit?.type || initialMode);
   const [amount, setAmount] = useState(txToEdit ? String(txToEdit.amount) : '');
   const [category, setCategory] = useState(txToEdit?.category || 'Comida');
-  const [pocketId, setPocketId] = useState(txToEdit?.pocketId || data.pockets[0]?.id || '');
-  const [accountId, setAccountId] = useState(txToEdit?.accountId || principalAccount?.id || '');
-  const [accountTouched, setAccountTouched] = useState(Boolean(txToEdit));
-  const [fromPocketId, setFromPocketId] = useState(txToEdit?.fromPocketId || data.pockets[0]?.id || '');
-  const [fromAccountId, setFromAccountId] = useState(txToEdit?.fromAccountId || principalAccount?.id || '');
-  const [toPocketId, setToPocketId] = useState(txToEdit?.toPocketId || data.pockets[1]?.id || data.pockets[0]?.id || '');
-  const [toAccountId, setToAccountId] = useState(txToEdit?.toAccountId || fallbackAccount?.id || '');
+  const [pocketId, setPocketId] = useState(initialPocketId);
+  const [accountId, setAccountId] = useState(initialAccountId);
+  const [fromPocketId, setFromPocketId] = useState(initialFromPocketId);
+  const [fromAccountId, setFromAccountId] = useState(initialFromAccountId);
+  const [toPocketId, setToPocketId] = useState(initialToPocketId);
+  const [toAccountId, setToAccountId] = useState(initialToAccountId);
   const [date, setDate] = useState(txToEdit?.date || getTodayStr());
   const [note, setNote] = useState(txToEdit?.note || '');
 
@@ -2095,9 +2127,28 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
     if (!amt || amt <= 0) return;
     const base = txToEdit?.id ? { id: txToEdit.id } : {};
     if (mode === 'transferencia') {
-      onSave({ ...base, type: 'transferencia', amount: amt, fromPocketId, fromAccountId, toPocketId, toAccountId, date, note: note.trim() || 'Transferencia' });
+      onSave({
+        ...base,
+        type: 'transferencia',
+        amount: amt,
+        fromPocketId,
+        fromAccountId,
+        toPocketId,
+        toAccountId,
+        date,
+        note: note.trim() || 'Transferencia'
+      });
     } else {
-      onSave({ ...base, type: mode, amount: amt, category: mode === 'gasto' ? category : 'Otros', pocketId, accountId, date, note: note.trim() });
+      onSave({
+        ...base,
+        type: mode,
+        amount: amt,
+        category: mode === 'gasto' ? category : 'Otros',
+        pocketId,
+        accountId,
+        date,
+        note: note.trim()
+      });
     }
   };
 
@@ -2105,8 +2156,12 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
         <div className="px-6 pt-5 pb-3 flex items-center justify-between border-b border-slate-100">
-          <h3 className="text-lg font-bold text-slate-900">{txToEdit ? 'Editar movimiento' : 'Apuntar movimiento'}</h3>
-          <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"><X className="w-5 h-5" /></button>
+          <h3 className="text-lg font-bold text-slate-900">
+            {txToEdit ? 'Editar movimiento' : 'Apuntar movimiento'}
+          </h3>
+          <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100">
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4">
@@ -2120,7 +2175,9 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
                 key={m.id}
                 type="button"
                 onClick={() => setMode(m.id)}
-                className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${mode === m.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'}`}
+                className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                  mode === m.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                }`}
               >
                 {m.label}
               </button>
@@ -2128,7 +2185,9 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Importe ({data.currency || 'USD'})</label>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Importe ({data.currency || 'USD'})
+            </label>
             <input
               type="number"
               step="0.01"
@@ -2155,7 +2214,9 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
                       type="button"
                       onClick={() => setCategory(cat.id)}
                       className={`p-2.5 rounded-2xl border flex flex-col items-center gap-1 transition-all ${
-                        active ? 'border-[#1d4ed8] bg-blue-50 text-[#1d4ed8] font-bold' : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        active
+                          ? 'border-[#1d4ed8] bg-blue-50 text-[#1d4ed8] font-bold'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
@@ -2178,9 +2239,8 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
                   onChange={(e) => {
                     const nextPck = e.target.value;
                     setPocketId(nextPck);
-                    if (!accountTouched && principalAccount?.id) {
-                      setAccountId(principalAccount.id);
-                    }
+                    const found = data.pockets.find((p) => p.id === nextPck);
+                    if (found?.defaultAccountId) setAccountId(found.defaultAccountId);
                   }}
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 text-sm bg-white"
                 >
@@ -2196,8 +2256,9 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
                 <select
                   value={accountId}
                   onChange={(e) => {
-                    setAccountId(e.target.value);
-                    setAccountTouched(true);
+                    const nextAcc = e.target.value;
+                    setAccountId(nextAcc);
+                    setPocketId(getPocketForAccount(nextAcc, pocketId));
                   }}
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 text-sm bg-white"
                 >
@@ -2211,10 +2272,27 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
             <div className="space-y-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200/80">
               <p className="text-xs font-semibold text-slate-500">De dónde sale:</p>
               <div className="grid grid-cols-2 gap-2.5">
-                <select value={fromPocketId} onChange={(e) => setFromPocketId(e.target.value)} className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white">
+                <select
+                  value={fromPocketId}
+                  onChange={(e) => {
+                    const nextPck = e.target.value;
+                    setFromPocketId(nextPck);
+                    const found = data.pockets.find((p) => p.id === nextPck);
+                    if (found?.defaultAccountId) setFromAccountId(found.defaultAccountId);
+                  }}
+                  className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                >
                   {data.pockets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
-                <select value={fromAccountId} onChange={(e) => setFromAccountId(e.target.value)} className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white">
+                <select
+                  value={fromAccountId}
+                  onChange={(e) => {
+                    const nextAcc = e.target.value;
+                    setFromAccountId(nextAcc);
+                    setFromPocketId(getPocketForAccount(nextAcc, fromPocketId));
+                  }}
+                  className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                >
                   {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </div>
@@ -2223,10 +2301,27 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
               </div>
               <p className="text-xs font-semibold text-slate-500">Hacia dónde va:</p>
               <div className="grid grid-cols-2 gap-2.5">
-                <select value={toPocketId} onChange={(e) => setToPocketId(e.target.value)} className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white">
+                <select
+                  value={toPocketId}
+                  onChange={(e) => {
+                    const nextPck = e.target.value;
+                    setToPocketId(nextPck);
+                    const found = data.pockets.find((p) => p.id === nextPck);
+                    if (found?.defaultAccountId) setToAccountId(found.defaultAccountId);
+                  }}
+                  className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                >
                   {data.pockets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
-                <select value={toAccountId} onChange={(e) => setToAccountId(e.target.value)} className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white">
+                <select
+                  value={toAccountId}
+                  onChange={(e) => {
+                    const nextAcc = e.target.value;
+                    setToAccountId(nextAcc);
+                    setToPocketId(getPocketForAccount(nextAcc, toPocketId));
+                  }}
+                  className="w-full py-2 px-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                >
                   {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </div>
@@ -2256,7 +2351,10 @@ function TxModal({ data, initialMode, txToEdit = null, onClose, onSave }) {
             </div>
           </div>
 
-          <button type="submit" className="w-full py-3 rounded-2xl bg-[#1d4ed8] hover:bg-blue-800 text-white font-bold text-sm shadow-sm transition-colors">
+          <button
+            type="submit"
+            className="w-full py-3 rounded-2xl bg-[#1d4ed8] hover:bg-blue-800 text-white font-bold text-sm shadow-sm transition-colors"
+          >
             {txToEdit ? 'Guardar cambios' : 'Guardar'}
           </button>
         </form>
